@@ -167,6 +167,12 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   # into files that no longer match their pinned hash and would not run on a
   # non-Nix host anyway. So the musl failure must not be silenced with
   # autoPatchelfIgnoreMissingDeps -- that ships the broken glibc copies.
+  #
+  # Since 1.4.256 the koffi FFI module also ships prebuilts for both libcs
+  # (node_modules/@koromix/koffi-linux-x64/{linux,musl}_x64). koffi loads the
+  # musl one only on a musl host, so on Nix it is dead weight that cannot be
+  # patched; it is left as shipped. The glibc one is patched as usual.
+  #
   # autoPatchelf has no exclude, so the automatic pass is off and postFixup
   # runs it over everything else.
   dontAutoPatchelf = true;
@@ -206,9 +212,12 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   # makeBinaryWrapper, which takes over makeWrapper and cannot expand the
   # ${NIXOS_OZONE_WL...} flag at runtime -- it passes it through literally.
   postFixup = ''
-    # See dontAutoPatchelf above: every file except the orcad-template tree.
+    # See dontAutoPatchelf above: every file except the orcad-template tree
+    # and koffi's musl prebuilt.
     mapfile -d "" patchelfPaths < <(find $out \
-      -path $out/opt/Orca/resources/orcad-template -prune -o -type f -print0)
+      \( -path $out/opt/Orca/resources/orcad-template \
+      -o -path $out/opt/Orca/resources/node_modules/@koromix/koffi-linux-x64/musl_x64 \) \
+      -prune -o -type f -print0)
     autoPatchelf --no-recurse -- "''${patchelfPaths[@]}"
 
     makeShellWrapper $out/opt/Orca/orca-ide $out/libexec/orca-ide/orca-ide \
