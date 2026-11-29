@@ -69,6 +69,10 @@ jobs:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Bump ${{ matrix.what }}
+        # update.mjs reads GH_TOKEN for the GitHub API; unauthenticated it shares
+        # the runner IP's 60 requests/h and intermittently gets HTTP 403.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node pkgs/${{ matrix.package }}/update.mjs ${{ matrix.update-args }}
 
       - name: Check whether the pin changed
