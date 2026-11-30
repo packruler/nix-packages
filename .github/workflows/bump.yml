@@ -142,7 +142,9 @@ jobs:
               if [ -n "$number" ]; then
                 gh issue comment "$number" --body "Failed again: $RUN_URL"
               else
-                gh issue create --title "$TITLE" --body "The \`bump.yml\` run failed: $RUN_URL
+                # bug + unknown: the triage flow only picks up issues with a state
+                # label. Both labels must exist, or gh issue create fails.
+                gh issue create --title "$TITLE" --label bug --label unknown --body "The \`bump.yml\` run failed: $RUN_URL
 
           This issue is opened and closed by the \`report\` job in \`.github/workflows/bump.yml\`. Each further failure adds a comment, and the next green run closes it."
               fi
