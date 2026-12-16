@@ -15,7 +15,10 @@ name: Bump
 # Not the built-in GITHUB_TOKEN: a PR opened with it does not trigger other
 # workflows, so the bump PR would land with Check never having run.
 #
-# Never auto-merges. A human reviews and merges after Check passes.
+# Auto-merges: the PR gets GitHub auto-merge (rebase) enabled, so it lands
+# on its own once the required `flake-check` status passes. That depends on
+# the default-branch ruleset requiring `flake-check`; without a required
+# check, auto-merge would merge before Check ever ran.
 # ---------------------------------------------------------------------------
 
 on:
@@ -93,6 +96,7 @@ jobs:
         run: nix build -L .#${{ matrix.package }}
 
       - name: Open or update the bump PR
+        id: cpr
         if: steps.diff.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
@@ -110,9 +114,18 @@ jobs:
             pin -- see the "Build against the new pin" step in this PR's
             workflow run.
 
-            This PR is **not** auto-merged. Review the `manifest.json` diff
-            and wait for `Check` to pass before merging. Consumers pick it up
-            with a `flake.lock` bump of their `nix-packages` input.
+            Auto-merge (rebase) is enabled: this PR merges itself once
+            `Check` passes. Consumers pick it up with a `flake.lock` bump of
+            their `nix-packages` input.
+
+      # PACKAGES_BUMP_TOKEN, not GITHUB_TOKEN: a merge made with GITHUB_TOKEN
+      # does not trigger the push-to-main Check run.
+      - name: Enable auto-merge on the bump PR
+        if: steps.cpr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGES_BUMP_TOKEN }}
+          PR: ${{ steps.cpr.outputs.pull-request-number }}
+        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto --rebase
 
   # A failed scheduled run opens no PR, and a missing bump PR looks exactly
   # like "no new release" -- so a failure went unnoticed for a week (#4).
