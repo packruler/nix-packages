@@ -1,0 +1,4 @@
+{
+  "version": 1,
+  "peer": { "id": "nix-packages" }
+}
