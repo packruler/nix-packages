@@ -90,6 +90,50 @@
             touch $out
           '';
 
+        # claude honours only the last `--settings`, so the wrapper must fold a
+        # caller's flag into settingsFile and pass exactly one. The stub prints
+        # the arguments claude would get.
+        claude-code-settings-merge =
+          let
+            settingsFile = "/tmp/claude-code-settings-merge-check.json";
+            claude-code = pkgs.claude-code.override { inherit settingsFile; };
+          in
+          pkgs.runCommand "claude-code-settings-merge" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            export HOME=$TMPDIR
+            printf '#!%s\nprintf "%%s\\n" "$@"\n' ${pkgs.runtimeShell} > stub
+            chmod +x stub
+            sed "s|${claude-code}/bin/.claude-env-wrapped|$PWD/stub|" ${claude-code}/bin/claude > claude
+            chmod +x claude
+            grep -F "$PWD/stub" claude
+
+            echo '{"env":{"A":"1","B":"1"},"permissions":{"deny":["x"]},"fastMode":true}' > ${settingsFile}
+            caller='{"env":{"B":"2"},"permissions":{"deny":["x","y"]},"fastMode":false}'
+            want='{"env":{"A":"1","B":"2"},"permissions":{"deny":["x","y"]},"fastMode":false}'
+            echo "$caller" > caller.json
+
+            check() {
+              ./claude "$@" > args
+              test "$(grep -c -- '^--settings' args)" = 1
+              jq -e --argjson want "$want" '. == $want' "$(sed -n 2p args)"
+              printf '%s\n' -p 'two words' > want-rest
+              tail -n +3 args | diff want-rest -
+            }
+            check --settings "$caller" -p 'two words'
+            check -p --settings="$caller" 'two words'
+            check -p 'two words' --settings "$PWD/caller.json"
+            check --settings '{"fastMode":true}' -p 'two words' --settings "$caller"
+
+            # After `--` nothing is a flag.
+            ./claude -p -- --settings x > args
+            printf '%s\n' --settings ${settingsFile} -p -- --settings x | diff - args
+
+            # Unusable caller settings: pass everything on so claude reports it.
+            ./claude --settings '{bad' -p > args 2> err
+            printf '%s\n' --settings ${settingsFile} --settings '{bad' -p | diff - args
+            grep -F 'could not merge' err
+            touch $out
+          '';
+
         formatting = pkgs.runCommand "formatting" { nativeBuildInputs = [ pkgs.nixfmt-tree ]; } ''
           cp -r ${self} src
           chmod -R u+w src

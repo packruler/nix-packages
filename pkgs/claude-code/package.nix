@@ -12,7 +12,8 @@
 #     dotenv files at runtime, for variables that are secret (see the comment
 #     on the argument).
 #   * `settingsFile` makes that same front script pass `--settings <file>` when
-#     the file is readable (see the comment on the argument).
+#     the file is readable, merged with any `--settings` the caller passes
+#     (see the comment on the argument).
 #   * `meta.maintainers` is dropped -- the nixpkgs maintainers do not maintain
 #     this copy.
 #   * `passthru.updateScript` points at ./update.mjs rather than nixpkgs'
@@ -29,6 +30,7 @@
   alsa-lib,
   procps,
   ripgrep,
+  jq,
   bubblewrap,
   socat,
   versionCheckHook,
@@ -70,6 +72,12 @@
   # Checked at runtime and passed only when readable: claude exits with
   # "Settings file not found" for a missing `--settings` path, so an
   # unconditional flag would stop claude starting at all if the file moved.
+  #
+  # claude honours only the LAST `--settings` flag, so a caller that passes its
+  # own (Orca's native chat does) would silently drop this file. The front
+  # script therefore merges the two (./merge-settings.jq, caller wins) into one
+  # file under ~/.cache/claude-code-wrapper, named by its content. If the merge
+  # fails, both flags are passed as before, with a warning.
   #
   # Uses the same front script as `envFiles`, for the same reason
   # (makeBinaryWrapper cannot run shell code). Must be a string, not a Nix path
@@ -157,7 +165,50 @@ stdenv.mkDerivation (finalAttrs: {
     }set +a
     ${
       lib.optionalString (settingsFile != null) ''
-        if [ -r ${lib.escapeShellArg settingsFile} ]; then set -- --settings ${lib.escapeShellArg settingsFile} "$@"; fi
+        if [ -r ${lib.escapeShellArg settingsFile} ]; then
+          settings=${lib.escapeShellArg settingsFile}
+          original=("$@")
+          rest=()
+          caller=
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --) break ;;
+              --settings)
+                [ $# -ge 2 ] || break
+                caller=$2
+                shift 2
+                ;;
+              --settings=*)
+                caller=''${1#--settings=}
+                shift
+                ;;
+              *)
+                rest+=("$1")
+                shift
+                ;;
+            esac
+          done
+          if [ -z "$caller" ]; then
+            set -- --settings "$settings" "''${original[@]}"
+          elif merged=$(
+            set -o pipefail
+            umask 077
+            dir="''${XDG_CACHE_HOME:-$HOME/.cache}/claude-code-wrapper"
+            mkdir -p "$dir" && tmp=$(mktemp "$dir/.tmp.XXXXXX") || exit 1
+            if [[ $caller =~ ^[[:space:]]*\{ ]]; then printf '%s' "$caller"; else cat -- "$caller"; fi \
+              | ${lib.getExe jq} -c --slurpfile profile "$settings" -f ${./merge-settings.jq} > "$tmp" \
+              && [ -s "$tmp" ] \
+              && sum=$(sha256sum < "$tmp") \
+              && mv -f "$tmp" "$dir/''${sum%% *}.json" \
+              && printf '%s' "$dir/''${sum%% *}.json" \
+              || { rm -f "$tmp"; exit 1; }
+          ); then
+            set -- --settings "$merged" "''${rest[@]}" "$@"
+          else
+            echo "claude wrapper: could not merge --settings with $settings, so that file is ignored" >&2
+            set -- --settings "$settings" "''${original[@]}"
+          fi
+        fi
       ''
     }exec -a "$0" ${placeholder "out"}/bin/.claude-env-wrapped "$@"
     EOF
