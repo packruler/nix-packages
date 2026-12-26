@@ -133,7 +133,7 @@
             expect "$PWD" --mcp-config m.json --settings MERGED 'two words'
             ./claude -p --settings="$caller" 'two words' > args
             expect "$PWD" -p --settings=MERGED 'two words'
-            ./claude -p --settings sub/caller.json > args
+            CDPATH=$PWD ./claude -p --settings sub/caller.json > args
             expect "$PWD/sub" -p --settings MERGED
             ./claude --settings '{"fastMode":true}' -p --settings "$caller" > args
             expect "$PWD" --settings '{"fastMode":true}' -p --settings MERGED
@@ -146,7 +146,9 @@
               printf '%s\n' --settings ${settingsFile} "$@" | diff - args
             }
             same -p 'two words'
+            test ! -s err
             same -p -- --settings x
+            test ! -s err
             same -p --settings
             test ! -s err
 

@@ -184,7 +184,7 @@ stdenv.mkDerivation (finalAttrs: {
             json=$1
             callerDir=$PWD
           else
-            json=$(cat -- "$1") && callerDir=$(cd -- "$(dirname -- "$1")" && pwd) || return 1
+            json=$(cat -- "$1") && callerDir=$(CDPATH= cd -- "$(dirname -- "$1")" && pwd) || return 1
           fi
           dir=''${XDG_CACHE_HOME:-''${HOME:?}/.cache}/claude-code-wrapper
           mkdir -p "$dir" && tmp=$(mktemp "$dir/.tmp.XXXXXX") || return 1
