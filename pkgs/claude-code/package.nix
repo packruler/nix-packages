@@ -31,6 +31,7 @@
   procps,
   ripgrep,
   jq,
+  coreutils,
   bubblewrap,
   socat,
   versionCheckHook,
@@ -75,9 +76,11 @@
   #
   # claude honours only the LAST `--settings` flag, so a caller that passes its
   # own (Orca's native chat does) would silently drop this file. The front
-  # script therefore merges the two (./merge-settings.jq, caller wins) into one
-  # file under ~/.cache/claude-code-wrapper, named by its content. If the merge
-  # fails, both flags are passed as before, with a warning.
+  # script therefore replaces the caller's value with a file that merges the two
+  # (./merge-settings.jq, caller wins), under ~/.cache/claude-code-wrapper and
+  # named by its content. The file stays there, readable only by the user, with
+  # whatever the caller's settings held. If the merge fails, the caller's value
+  # is passed unchanged, with a warning.
   #
   # Uses the same front script as `envFiles`, for the same reason
   # (makeBinaryWrapper cannot run shell code). Must be a string, not a Nix path
@@ -165,49 +168,67 @@ stdenv.mkDerivation (finalAttrs: {
     }set +a
     ${
       lib.optionalString (settingsFile != null) ''
+        # Print the path of a file holding settingsFile with $1 (inline JSON or a
+        # path, as claude takes it) layered on top. Runs in a subshell.
+        __claude_merge_settings() {
+          PATH=${
+            lib.makeBinPath [
+              coreutils
+              jq
+            ]
+          }
+          set -o pipefail
+          umask 077
+          profile=${lib.escapeShellArg settingsFile}
+          if [[ $1 =~ ^[[:space:]]*\{ ]]; then
+            json=$1
+            callerDir=$PWD
+          else
+            json=$(cat -- "$1") && callerDir=$(cd -- "$(dirname -- "$1")" && pwd) || return 1
+          fi
+          dir=''${XDG_CACHE_HOME:-''${HOME:?}/.cache}/claude-code-wrapper
+          mkdir -p "$dir" && tmp=$(mktemp "$dir/.tmp.XXXXXX") || return 1
+          if printf '%s' "$json" \
+            | jq -c -s --slurpfile profile "$profile" \
+              --arg profileDir "$(dirname -- "$profile")" --arg callerDir "$callerDir" \
+              -f ${./merge-settings.jq} > "$tmp" \
+            && sum=$(sha256sum < "$tmp") \
+            && mv -f "$tmp" "$dir/''${sum%% *}.json"; then
+            printf '%s' "$dir/''${sum%% *}.json"
+          else
+            rm -f "$tmp"
+            return 1
+          fi
+        }
         if [ -r ${lib.escapeShellArg settingsFile} ]; then
-          settings=${lib.escapeShellArg settingsFile}
-          original=("$@")
-          rest=()
-          caller=
-          while [ $# -gt 0 ]; do
-            case "$1" in
+          __claude_args=("$@")
+          __claude_at=
+          for ((__claude_i = 0; __claude_i < $#; __claude_i++)); do
+            case "''${__claude_args[__claude_i]}" in
               --) break ;;
               --settings)
-                [ $# -ge 2 ] || break
-                caller=$2
-                shift 2
+                if ((__claude_i + 1 < $#)); then
+                  __claude_i=$((__claude_i + 1))
+                  __claude_at=$__claude_i
+                  __claude_flag=
+                fi
                 ;;
               --settings=*)
-                caller=''${1#--settings=}
-                shift
-                ;;
-              *)
-                rest+=("$1")
-                shift
+                __claude_at=$__claude_i
+                __claude_flag=--settings=
                 ;;
             esac
           done
-          if [ -z "$caller" ]; then
-            set -- --settings "$settings" "''${original[@]}"
-          elif merged=$(
-            set -o pipefail
-            umask 077
-            dir="''${XDG_CACHE_HOME:-$HOME/.cache}/claude-code-wrapper"
-            mkdir -p "$dir" && tmp=$(mktemp "$dir/.tmp.XXXXXX") || exit 1
-            if [[ $caller =~ ^[[:space:]]*\{ ]]; then printf '%s' "$caller"; else cat -- "$caller"; fi \
-              | ${lib.getExe jq} -c --slurpfile profile "$settings" -f ${./merge-settings.jq} > "$tmp" \
-              && [ -s "$tmp" ] \
-              && sum=$(sha256sum < "$tmp") \
-              && mv -f "$tmp" "$dir/''${sum%% *}.json" \
-              && printf '%s' "$dir/''${sum%% *}.json" \
-              || { rm -f "$tmp"; exit 1; }
-          ); then
-            set -- --settings "$merged" "''${rest[@]}" "$@"
-          else
-            echo "claude wrapper: could not merge --settings with $settings, so that file is ignored" >&2
-            set -- --settings "$settings" "''${original[@]}"
+          # Only the value changes: moving the flag would change how claude
+          # parses its neighbours (`--mcp-config a --settings b prompt`).
+          if [ -n "$__claude_at" ]; then
+            if __claude_merged=$(__claude_merge_settings "''${__claude_args[__claude_at]#"$__claude_flag"}"); then
+              __claude_args[__claude_at]=$__claude_flag$__claude_merged
+            else
+              echo "claude wrapper: could not merge --settings with "${lib.escapeShellArg settingsFile}", so that file is ignored" >&2
+            fi
           fi
+          set -- --settings ${lib.escapeShellArg settingsFile} "''${__claude_args[@]}"
         fi
       ''
     }exec -a "$0" ${placeholder "out"}/bin/.claude-env-wrapped "$@"

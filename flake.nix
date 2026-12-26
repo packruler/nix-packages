@@ -90,47 +90,76 @@
             touch $out
           '';
 
-        # claude honours only the last `--settings`, so the wrapper must fold a
-        # caller's flag into settingsFile and pass exactly one. The stub prints
-        # the arguments claude would get.
+        # claude honours only the last `--settings`, so the wrapper must replace a
+        # caller's value with one that also holds settingsFile, and leave every
+        # other argument where it was. The stub prints the arguments claude gets.
         claude-code-settings-merge =
           let
-            settingsFile = "/tmp/claude-code-settings-merge-check.json";
+            settingsFile = "/tmp/claude-code-settings-merge-check/profile.json";
             claude-code = pkgs.claude-code.override { inherit settingsFile; };
           in
           pkgs.runCommand "claude-code-settings-merge" { nativeBuildInputs = [ pkgs.jq ]; } ''
             export HOME=$TMPDIR
+            cache=$HOME/.cache/claude-code-wrapper
             printf '#!%s\nprintf "%%s\\n" "$@"\n' ${pkgs.runtimeShell} > stub
             chmod +x stub
             sed "s|${claude-code}/bin/.claude-env-wrapped|$PWD/stub|" ${claude-code}/bin/claude > claude
             chmod +x claude
             grep -F "$PWD/stub" claude
 
-            echo '{"env":{"A":"1","B":"1"},"permissions":{"deny":["x"]},"fastMode":true}' > ${settingsFile}
-            caller='{"env":{"B":"2"},"permissions":{"deny":["x","y"]},"fastMode":false}'
-            want='{"env":{"A":"1","B":"2"},"permissions":{"deny":["x","y"]},"fastMode":false}'
-            echo "$caller" > caller.json
+            mkdir -p ${dirOf settingsFile} sub
+            cat > ${settingsFile} <<'JSON'
+            {"env":{"A":"1","B":"1"},"fastMode":true,"fallbackModel":["p"],
+             "permissions":{"deny":["x","Read(/s/**)","Read(//abs)","Bash(/bin/x)"]}}
+            JSON
+            caller='{"env":{"B":"2"},"fastMode":false,"fallbackModel":["c"],"permissions":{"deny":["x","Edit(/d)"]}}'
+            echo "$caller" > sub/caller.json
 
-            check() {
-              ./claude "$@" > args
-              test "$(grep -c -- '^--settings' args)" = 1
-              jq -e --argjson want "$want" '. == $want' "$(sed -n 2p args)"
-              printf '%s\n' -p 'two words' > want-rest
-              tail -n +3 args | diff want-rest -
+            # expect <dir the caller's rules anchor to> <args...>: MERGED marks the
+            # value the wrapper must replace.
+            expect() {
+              local dir=$1 merged
+              shift
+              merged=$(grep -oE "$cache/[0-9a-f]{64}\.json" args)
+              test "$(printf '%s\n' "$merged" | wc -l)" = 1
+              printf '%s\n' --settings ${settingsFile} "''${@/MERGED/$merged}" | diff - args
+              test "$(stat -c %a "$merged")" = 600
+              jq -e --arg dir "$dir" '. == {
+                env: {A: "1", B: "2"}, fastMode: false, fallbackModel: ["c"],
+                permissions: {deny: ["x", "Read(/${dirOf settingsFile}/s/**)", "Read(//abs)", "Bash(/bin/x)", "Edit(/\($dir)/d)"]}
+              }' "$merged"
             }
-            check --settings "$caller" -p 'two words'
-            check -p --settings="$caller" 'two words'
-            check -p 'two words' --settings "$PWD/caller.json"
-            check --settings '{"fastMode":true}' -p 'two words' --settings "$caller"
+            ./claude --mcp-config m.json --settings "$caller" 'two words' > args
+            expect "$PWD" --mcp-config m.json --settings MERGED 'two words'
+            ./claude -p --settings="$caller" 'two words' > args
+            expect "$PWD" -p --settings=MERGED 'two words'
+            ./claude -p --settings sub/caller.json > args
+            expect "$PWD/sub" -p --settings MERGED
+            ./claude --settings '{"fastMode":true}' -p --settings "$caller" > args
+            expect "$PWD" --settings '{"fastMode":true}' -p --settings MERGED
+            PATH=/nonexistent ./claude --settings "$caller" > args
+            expect "$PWD" --settings MERGED
 
-            # After `--` nothing is a flag.
-            ./claude -p -- --settings x > args
-            printf '%s\n' --settings ${settingsFile} -p -- --settings x | diff - args
+            # Nothing to merge: only the profile is added.
+            same() {
+              timeout 20 ./claude "$@" > args 2> err
+              printf '%s\n' --settings ${settingsFile} "$@" | diff - args
+            }
+            same -p 'two words'
+            same -p -- --settings x
+            same -p --settings
+            test ! -s err
 
-            # Unusable caller settings: pass everything on so claude reports it.
-            ./claude --settings '{bad' -p > args 2> err
-            printf '%s\n' --settings ${settingsFile} --settings '{bad' -p | diff - args
+            # A value that cannot be merged goes through unchanged, so claude
+            # reports it, and leaves nothing behind.
+            touch empty.json
+            for bad in '{bad' '{"a":1} {"b":2}' '[]' empty.json absent.json ""; do
+              same --settings "$bad" -p
+              grep -F 'could not merge' err
+            done
+            XDG_CACHE_HOME=$PWD/stub same --settings "$caller" -p
             grep -F 'could not merge' err
+            test -z "$(find "$cache" -name '.tmp.*')"
             touch $out
           '';
 
